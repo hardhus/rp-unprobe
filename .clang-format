@@ -1,0 +1,12 @@
+# clang-format for the C library, the C++ header and the C/C++ examples.
+# 4-space indent and 100 columns like the Rust code (rustfmt.toml).
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+# Braces on every if/for/while body, like clang-tidy's readability-braces-around-statements
+# (and MISRA C): adding a second line to a body can't silently fall outside it.
+InsertBraces: true
+# One-line bodies only for functions defined in a class; everything else gets its own lines.
+AllowShortFunctionsOnASingleLine: Inline
+# Consecutive #defines line up (the log levels, register addresses), as is usual in C.
+AlignConsecutiveMacros: Consecutive

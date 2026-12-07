@@ -1,0 +1,68 @@
+[package]
+name = "hwtest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A project of its own, not part of the rp-unprobe workspace. Built and run by
+# `cargo xtask hw-test` (see hwtest/README.md), not by hand.
+[workspace]
+
+# The scenarios: one firmware, the scenario is patched into it before flashing.
+[[bin]]
+name = "hwtest"
+path = "src/main.rs"
+required-features = ["full"]
+
+# A small program built with and without rp-unprobe, to measure what it costs.
+[[bin]]
+name = "size"
+path = "src/bin/size.rs"
+
+[features]
+# Without any feature: no rp-unprobe at all (the baseline of the size measurement).
+unprobe = ["dep:rp-unprobe"]
+panic-handler = ["unprobe", "rp-unprobe/panic-handler"]
+hardfault-handler = ["unprobe", "rp-unprobe/hardfault-handler"]
+bootsel-touch = ["unprobe", "rp-unprobe/bootsel-touch"]
+# rp-unprobe's default features.
+full = ["panic-handler", "hardfault-handler", "bootsel-touch"]
+force-enable = ["unprobe", "rp-unprobe/force-enable"]
+
+[dependencies]
+rp-unprobe = { path = "../..", default-features = false, optional = true }
+# What a project without rp-unprobe uses (the size baseline); rp-unprobe's release panic
+# handler is the same. Only linked where it is `use`d (src/bin/size.rs).
+panic-halt = "1.0"
+
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
+embassy-time = "0.5.0"
+
+[target.thumbv6m-none-eabi.dependencies]
+embassy-rp = { version = "0.10.0", features = ["critical-section-impl", "time-driver", "rp2040"] }
+portable-atomic = { version = "1", features = ["critical-section"] }
+
+[target."thumbv8m.main-none-eabihf".dependencies]
+embassy-rp = { version = "0.10.0", features = ["critical-section-impl", "time-driver", "rp235xa"] }
+
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+
+# The same profiles as the example (examples/rust): what a user builds.
+[profile.dev]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+debug = "line-tables-only"

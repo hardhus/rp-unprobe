@@ -1,0 +1,52 @@
+[package]
+name = "blinky"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A project of its own, not part of the rp-unprobe workspace.
+[workspace]
+
+[dependencies]
+# In your own project: rp-unprobe = "0.3"
+rp-unprobe = { path = "../.." }
+
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
+embassy-time = "0.5.0"
+cyw43 = "0.7.0"
+cyw43-pio = "0.10.0"
+cyw43-setup = "0.1.1"
+static_cell = "2.1.1"
+
+# The board comes from the target: `cargo run` (Pico 2 W) or `cargo run-w` (Pico W).
+[target.thumbv6m-none-eabi.dependencies]
+embassy-rp = { version = "0.10.0", features = ["critical-section-impl", "time-driver", "rp2040"] }
+# The RP2040 has no atomic compare-and-swap; static_cell and friends need this.
+portable-atomic = { version = "1", features = ["critical-section"] }
+
+[target."thumbv8m.main-none-eabihf".dependencies]
+embassy-rp = { version = "0.10.0", features = ["critical-section-impl", "time-driver", "rp235xa"] }
+
+# Same as the rp-unprobe workspace lints (without missing_docs: this is an application).
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+
+[profile.dev]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+# Debug info stays in the ELF on the computer (not in flash): source lines in crash reports
+# with `--features rp-unprobe/force-enable`.
+debug = "line-tables-only"

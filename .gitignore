@@ -1,1 +1,9 @@
 /target
+
+# example build output
+examples/*/build/
+examples/rust/target/
+
+# hardware test build output
+hwtest/rust/target/
+hwtest/c/build/

@@ -1,48 +1,61 @@
-//! Finds the rp-unprobe serial port by VID/PID, 1200 baud touch and log monitoring.
+//! Finds the rp-unprobe serial port by VID/PID, the baud rate "touches" (1200: BOOTSEL,
+//! 2400: reset) and log monitoring.
 
-use crate::output::Output;
-use anyhow::Result;
-use serialport::{SerialPort, SerialPortBuilder, SerialPortType};
 use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy)]
+use anyhow::{Context, Result};
+use serialport::{SerialPort, SerialPortBuilder, SerialPortType};
+
+use crate::output::Output;
+
+/// The USB identity of an rp-unprobe firmware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Device {
     pub vid: u16,
     pub pid: u16,
 }
 
-/// With `attach!` the device can have several serial ports with the same VID/PID.
-/// The log port is the one with the lowest USB interface number, which is why
-/// `attach!` has to be called before adding your own classes.
+/// With `attach!` (Rust) or `ATTACH` (C) the device can have several serial ports with the
+/// same VID/PID. The log port is the one with the lowest USB interface number, which is why
+/// it has to come first in the device.
 pub fn find_port(dev: Device) -> Option<String> {
-    let mut ports: Vec<(u8, String)> = serialport::available_ports()
-        .ok()?
+    find_ports(dev).into_iter().next().map(|(_, name)| name)
+}
+
+/// The matching ports, log port first, with their USB interface numbers (`None`: not a
+/// composite device, so the only port).
+fn find_ports(dev: Device) -> Vec<(Option<u8>, String)> {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+
+    let mut ports: Vec<(Option<u8>, String)> = serialport::available_ports()
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|p| match p.port_type {
             SerialPortType::UsbPort(u) if u.vid == dev.vid && u.pid == dev.pid => {
-                Some((u.interface.unwrap_or(0), p.port_name))
+                Some((u.interface, p.port_name))
             }
             _ => None,
         })
         .collect();
+    // `None` (non-composite, a single port) never comes with `Some`, so plain order is fine.
     ports.sort();
 
-    static NOTED: AtomicBool = AtomicBool::new(false);
     if ports.len() > 1 && !NOTED.swap(true, Ordering::Relaxed) {
         let names: Vec<_> = ports.iter().map(|(_, n)| n.as_str()).collect();
         eprintln!(
-            "Note: {} serial ports match {:04x}:{:04x}; using {} (lowest USB interface). \
-             With attach!, call it before adding your own classes.",
+            "Note: {} serial ports match {:04x}:{:04x}; the log is on {}, the lowest USB \
+             interface (if not, the log port isn't first in the device: call attach! before \
+             adding your own classes, or put it first in the configuration descriptor).",
             names.join(", "),
             dev.vid,
             dev.pid,
             names[0]
         );
     }
-    ports.into_iter().next().map(|(_, name)| name)
+    ports
 }
 
 /// Opening a port waits for the device to answer. A board whose CPU locked up (e.g. a
@@ -68,9 +81,24 @@ fn open_port(builder: SerialPortBuilder) -> serialport::Result<Box<dyn SerialPor
     })
 }
 
+/// Opening the port at this rate reboots the board into BOOTSEL.
+pub const BOOTSEL_BAUD: u32 = 1200;
+/// Opening the port at this rate resets the board (rp-unprobe 0.3.0 and later).
+pub const RESET_BAUD: u32 = 2400;
+
+/// Is this serial port still there?
+pub fn port_exists(port: &str) -> bool {
+    serialport::available_ports().is_ok_and(|ports| ports.iter().any(|p| p.port_name == port))
+}
+
 /// Opens and closes the port at 1200 baud; rp-unprobe reboots the board into BOOTSEL.
 pub fn touch(port: &str) -> Result<()> {
-    match open_port(serialport::new(port, 1200).timeout(Duration::from_millis(100))) {
+    touch_baud(port, BOOTSEL_BAUD)
+}
+
+/// Opens and closes the port at `baud` (a "touch": 1200 BOOTSEL, 2400 reset).
+pub fn touch_baud(port: &str, baud: u32) -> Result<()> {
+    match open_port(serialport::new(port, baud).timeout(Duration::from_millis(100))) {
         Ok(p) => {
             drop(p);
             Ok(())
@@ -83,22 +111,28 @@ pub fn touch(port: &str) -> Result<()> {
     }
 }
 
-/// The OS lists the port a little before it can actually be opened.
+/// Opens the log port. The OS lists the port a little before it can actually be opened, so
+/// this tries for about 5 seconds.
 fn open(port: &str) -> Result<Box<dyn SerialPort>> {
-    let mut last = None;
-    for _ in 0..20 {
+    const ATTEMPTS: u32 = 20;
+    let mut attempt = 1;
+    loop {
         match open_port(serialport::new(port, 115_200).timeout(Duration::from_millis(200))) {
             Ok(mut p) => {
                 p.write_data_terminal_ready(true)?;
                 return Ok(p);
             }
-            Err(e) => last = Some(e),
+            Err(e) if attempt == ATTEMPTS => {
+                return Err(e).with_context(|| format!("can't open {port}"));
+            }
+            Err(_) => {}
         }
+        attempt += 1;
         sleep(Duration::from_millis(250));
     }
-    Err(last.unwrap().into())
 }
 
+/// What [`wait_port_or_bootsel`] found.
 pub enum Seen {
     Port(String),
     Bootsel,
@@ -107,10 +141,23 @@ pub enum Seen {
 
 /// Waits for either the log port or the BOOTSEL drive to show up.
 pub fn wait_port_or_bootsel(dev: Device, timeout: Duration) -> Seen {
+    /// How long to wait for interface 0 when only higher interfaces of the device are listed.
+    const PARTIAL_WAIT: Duration = Duration::from_secs(1);
+
     let start = Instant::now();
+    // When the first matching port showed up without being interface 0.
+    let mut partial_since: Option<Instant> = None;
     loop {
-        if let Some(p) = find_port(dev) {
-            return Seen::Port(p);
+        if let Some((itf, name)) = find_ports(dev).into_iter().next() {
+            // A composite device's ports don't all show up at the same moment. The log port
+            // comes first in the device, so it is interface 0 (or `None`: a non-composite
+            // device, only one port): once that is listed, it is the right one, no waiting.
+            // Otherwise either it isn't listed yet, or the user put another class first:
+            // take the lowest after a while, so that setup still works.
+            let since = *partial_since.get_or_insert_with(Instant::now);
+            if matches!(itf, None | Some(0)) || since.elapsed() > PARTIAL_WAIT {
+                return Seen::Port(name);
+            }
         }
         if crate::drive::find().is_some() {
             return Seen::Bootsel;
@@ -122,59 +169,81 @@ pub fn wait_port_or_bootsel(dev: Device, timeout: Duration) -> Seen {
     }
 }
 
-const BOOTSEL_NOTE: &str = "--- board is in BOOTSEL mode: it panicked or crashed (HardFault) before unprobe::init! \
-(the message can't be shown without USB), or a 1200 baud open requested it. \
-Fix it and `cargo run` again (no button needed). ---";
+const BOOTSEL_NOTE: &str = "--- board is in BOOTSEL mode: it panicked or crashed (HardFault) before unprobe started \
+(`unprobe::init!`, or in C before main()), so the message can't be shown without USB; or a \
+1200 baud open requested it. Fix it and flash again (no button needed). ---";
 
-/// Ctrl+C ends the monitor normally (exit code 0), so cargo doesn't report an error.
+/// Ctrl+C as a signal (stdin is not a terminal); in a terminal it is a key, see `keys`.
 fn exit_on_ctrl_c() {
-    let _ = ctrlc::set_handler(|| {
-        eprintln!(
-            "
---- stopped ---"
-        );
-        std::process::exit(0);
-    });
+    let _ = ctrlc::set_handler(crate::keys::ctrl_c);
 }
 
 /// Streams the log. When the board resets (e.g. after a panic) it waits and reconnects.
 /// Returns `false` if neither the port nor a BOOTSEL drive appeared within `first_timeout`.
 pub fn monitor(dev: Device, first_timeout: Duration, out: &mut Output) -> Result<bool> {
     exit_on_ctrl_c();
-    let mut port_name = match wait_port_or_bootsel(dev, first_timeout) {
-        Seen::Port(p) => p,
-        Seen::Bootsel => {
-            eprintln!("{BOOTSEL_NOTE}");
-            return Ok(true);
-        }
-        Seen::Nothing => return Ok(false),
+    let keys = crate::keys::Keys::start();
+    let hint = if keys.is_some() {
+        "Ctrl+R to reset, Ctrl+C to quit"
+    } else {
+        "Ctrl+C to quit"
     };
     let mut buf = [0u8; 512];
+    // After the first connection, wait for the board as long as it takes.
+    let mut timeout = first_timeout;
     loop {
-        let mut port = open(&port_name)?;
-        eprintln!("Connected: {port_name} (Ctrl+C to quit)");
-        loop {
-            match port.read(&mut buf) {
-                Ok(0) => {}
-                Ok(n) => out.write(&buf[..n])?,
-                Err(e) if e.kind() == ErrorKind::TimedOut => {}
-                Err(_) => break,
-            }
-            // On some systems a disconnect only shows up as endless timeouts.
-            if find_port(dev).is_none() {
-                break;
-            }
-        }
-        drop(port);
-        out.flush()?;
-        eprintln!("--- device disconnected, waiting... ---");
-        port_name = match wait_port_or_bootsel(dev, Duration::MAX) {
+        let port_name = match wait_port_or_bootsel(dev, timeout) {
             Seen::Port(p) => p,
             Seen::Bootsel => {
                 eprintln!("{BOOTSEL_NOTE}");
+                out.note(BOOTSEL_NOTE)?;
                 return Ok(true);
             }
-            Seen::Nothing => unreachable!(),
+            Seen::Nothing => return Ok(false),
         };
+        timeout = Duration::MAX;
+        let mut port = open(&port_name)?;
+        eprintln!("Connected: {port_name} ({hint})");
+        out.note(&format!("--- connected: {port_name} ---"))?;
+        crate::keys::set_streaming(true);
+        loop {
+            if crate::keys::stop_requested() {
+                // Ctrl+C: write out a partial last line, then end normally.
+                out.flush()?;
+                out.note("--- stopped ---")?;
+                eprintln!("\n--- stopped ---");
+                return Ok(true);
+            }
+            let idle = match port.read(&mut buf) {
+                Ok(0) => true,
+                Ok(n) => {
+                    out.write(&buf[..n])?;
+                    false
+                }
+                Err(e) if e.kind() == ErrorKind::TimedOut => true,
+                Err(_) => break,
+            };
+            // On some systems a disconnect only shows up as endless timeouts. Only checked
+            // while nothing arrives (listing the ports is slow, on Windows above all), and by
+            // name: another board with the same VID/PID doesn't keep this one connected.
+            if idle && !port_exists(&port_name) {
+                break;
+            }
+            if keys
+                .as_ref()
+                .is_some_and(crate::keys::Keys::reset_requested)
+            {
+                // Switching the open port to 2400 baud is the "reset touch".
+                eprintln!("--- resetting ---");
+                out.note("--- reset (Ctrl+R) ---")?;
+                let _ = port.set_baud_rate(RESET_BAUD);
+            }
+        }
+        // Not streaming while waiting: there is no partial line to save, Ctrl+C quits at once.
+        crate::keys::set_streaming(false);
+        drop(port);
+        out.flush()?;
+        eprintln!("--- device disconnected, waiting... ---");
+        out.note("--- device disconnected ---")?;
     }
 }

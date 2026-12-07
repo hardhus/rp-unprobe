@@ -1,0 +1,36 @@
+{
+  "version": 4,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_STANDARD": "11",
+        "CMAKE_C_STANDARD_REQUIRED": "ON",
+        "CMAKE_CXX_STANDARD": "11",
+        "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "PICO_NO_PICOTOOL": "ON",
+        "PICO_SDK_FETCH_FROM_GIT": "ON",
+        "PICO_SDK_FETCH_FROM_GIT_TAG": "2.3.1"
+      }
+    },
+    { "name": "pico2_w", "displayName": "Pico 2 W (RP2350), debug", "inherits": "base", "cacheVariables": { "PICO_BOARD": "pico2_w", "PICO_COMPILER": "pico_arm_cortex_m33_gcc" } },
+    { "name": "pico_w", "displayName": "Pico W (RP2040), debug", "inherits": "base", "cacheVariables": { "PICO_BOARD": "pico_w", "PICO_COMPILER": "pico_arm_cortex_m0plus_gcc" } },
+    { "name": "pico2", "displayName": "Pico 2 (RP2350), debug", "inherits": "base", "cacheVariables": { "PICO_BOARD": "pico2", "PICO_COMPILER": "pico_arm_cortex_m33_gcc" } },
+    { "name": "pico", "displayName": "Pico (RP2040), debug", "inherits": "base", "cacheVariables": { "PICO_BOARD": "pico", "PICO_COMPILER": "pico_arm_cortex_m0plus_gcc" } },
+    { "name": "pico2_w-release", "displayName": "Pico 2 W (RP2350), release: no unprobe", "inherits": "pico2_w", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } },
+    { "name": "pico_w-release", "displayName": "Pico W (RP2040), release: no unprobe", "inherits": "pico_w", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } }
+  ],
+  "buildPresets": [
+    { "name": "pico2_w", "configurePreset": "pico2_w" },
+    { "name": "pico_w", "configurePreset": "pico_w" },
+    { "name": "pico2", "configurePreset": "pico2" },
+    { "name": "pico", "configurePreset": "pico" },
+    { "name": "pico2_w-release", "configurePreset": "pico2_w-release" },
+    { "name": "pico_w-release", "configurePreset": "pico_w-release" }
+  ]
+}

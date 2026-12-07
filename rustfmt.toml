@@ -1,0 +1,25 @@
+# rustfmt for the lib, the CLI and examples/rust (rustfmt looks in the parent directories).
+#
+# The options below "nightly" need nightly rustfmt: `cargo +nightly fmt`. Stable rustfmt
+# skips them with a warning, and code formatted by nightly stays unchanged under stable
+# (so a stable `cargo fmt --check` still passes, it just doesn't enforce them).
+
+edition = "2024"
+style_edition = "2024"
+max_width = 100
+use_field_init_shorthand = true
+use_try_shorthand = true
+
+# ----- nightly ---------------------------------------------------------------------------
+# use blocks: std/core/alloc, then external crates, then crate/super/self
+group_imports = "StdExternalCrate"
+# one `use` per module: `use a::{b, c};` and `use a::d::e;`
+imports_granularity = "Module"
+# code examples in /// docs are formatted too
+format_code_in_doc_comments = true
+# comments are wrapped at 100 columns like the code
+wrap_comments = true
+comment_width = 100
+# #[doc = "..."] becomes ///
+normalize_doc_attributes = true
+format_macro_matchers = true

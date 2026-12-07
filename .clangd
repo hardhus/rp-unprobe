@@ -1,0 +1,48 @@
+# clangd for this repository (applied after the global %LOCALAPPDATA%\clangd\config.yaml).
+#
+# Where compile_commands.json is: the examples build into build/<preset>/, deeper than clangd
+# looks by itself (each parent directory and its build/). The Pico 2 W debug build is used;
+# create it with `cmake --preset pico2_w` in the example's directory (CMakePresets.json
+# turns on CMAKE_EXPORT_COMPILE_COMMANDS). Paths below are relative to this file.
+#
+# The library (c-port/) has no build of its own: its sources are compiled into each example
+# (they are an INTERFACE library), so c-port/ uses the database of the C example. With that
+# database UNPROBE_ATTACH is 0; the ATTACH code in usb.c is checked under examples/c-attach.
+
+If:
+  PathMatch: (c-port|examples/c)/.*
+CompileFlags:
+  CompilationDatabase: examples/c/build/pico2_w
+---
+If:
+  PathMatch: examples/c-attach/.*
+CompileFlags:
+  CompilationDatabase: examples/c-attach/build/pico2_w
+---
+If:
+  PathMatch: examples/cpp/.*
+CompileFlags:
+  CompilationDatabase: examples/cpp/build/pico2_w
+---
+If:
+  PathMatch: examples/freertos/.*
+CompileFlags:
+  CompilationDatabase: examples/freertos/build/pico2_w
+---
+# unprobe.hpp is C++: use the C++ example's database.
+If:
+  PathMatch: c-port/.*\.hpp
+CompileFlags:
+  CompilationDatabase: examples/cpp/build/pico2_w
+---
+# The host tests (`just test-cpp`) are built for the computer, not the Pico: no database,
+# the flags of the test-cpp recipe (the paths are relative to the test's directory).
+If:
+  PathMatch: c-port/tests/.*
+CompileFlags:
+  CompilationDatabase: None
+  Add: [-xc++, -std=c++17, -Ihost, -I../include]
+
+# The language standard is not set here: it comes from the database. The examples use the
+# Pico SDK's standard, the lowest a user can have: gnu11 for C, gnu++11 for C++, except the
+# C++ example, which uses gnu++17 (unprobe.hpp needs it).

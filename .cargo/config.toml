@@ -1,0 +1,3 @@
+# `cargo xtask <task>`: development tasks (xtask/), e.g. `cargo xtask hw-test pico2_w`.
+[alias]
+xtask = "run --quiet -p xtask --"

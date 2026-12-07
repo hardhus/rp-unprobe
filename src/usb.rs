@@ -1,4 +1,3 @@
-use crate::Config;
 use embassy_executor::Spawner;
 use embassy_rp::interrupt::typelevel::{Binding, USBCTRL_IRQ};
 use embassy_rp::peripherals::USB;
@@ -8,7 +7,9 @@ use embassy_sync::signal::Signal;
 use embassy_usb::Builder;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, State};
 
-/// Fires on every DTR/RTS/line-coding change (log_task waits for DTR with this).
+use crate::Config;
+
+/// Fires on every DTR/RTS/line-coding change (`log_task` waits for DTR with this).
 pub static CONTROL_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[embassy_executor::task]
@@ -16,8 +17,9 @@ async fn usb_task(mut device: embassy_usb::UsbDevice<'static, Driver<'static, US
     device.run().await;
 }
 
-/// The single listener for control changes (ControlChanged supports only one waiter).
-/// "1200 baud touch": if the host opens the port at 1200 baud, reboot into BOOTSEL.
+/// The single listener for control changes (`ControlChanged` supports only one waiter).
+/// "1200 baud touch": if the host opens the port at 1200 baud, reboot into BOOTSEL
+/// (`unprobe run`); at 2400 baud, reset (`unprobe reset`).
 #[embassy_executor::task]
 pub async fn control_task(
     control: ControlChanged<'static>,
@@ -26,8 +28,12 @@ pub async fn control_task(
     loop {
         control.control_changed().await;
         #[cfg(feature = "bootsel-touch")]
-        if receiver.line_coding().data_rate() == 1200 {
-            crate::reboot_to_bootsel();
+        match receiver.line_coding().data_rate() {
+            1200 => crate::reboot_to_bootsel(),
+            #[cfg(target_arch = "arm")]
+            // USB may run on core 1 (if `init!` was called there): reset the whole chip.
+            2400 => crate::reset::chip(),
+            _ => {}
         }
         #[cfg(not(feature = "bootsel-touch"))]
         let _ = &receiver;
@@ -38,7 +44,7 @@ pub async fn control_task(
 static CONFIG_DESCRIPTOR: static_cell::StaticCell<[u8; 256]> = static_cell::StaticCell::new();
 static BOS_DESCRIPTOR: static_cell::StaticCell<[u8; 256]> = static_cell::StaticCell::new();
 static CONTROL_BUF: static_cell::StaticCell<[u8; 64]> = static_cell::StaticCell::new();
-static STATE: static_cell::StaticCell<State> = static_cell::StaticCell::new();
+static STATE: static_cell::StaticCell<State<'static>> = static_cell::StaticCell::new();
 
 /// Adds the CDC-ACM serial port to an existing USB builder (for composite devices).
 pub fn add_class(

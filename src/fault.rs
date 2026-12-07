@@ -4,16 +4,22 @@
 //! resets; `init!` then prints the report and halts. When a reset could just fault again
 //! (before `init!` finished, or while a previous report is shown), it reboots into BOOTSEL.
 //!
-//! On the RP2350 a stack overflow ends up here too (see `stack.rs`). The first thing the
-//! handler does is lift the stack limit, so it can run on the reserve below it.
+//! On the RP2350 a stack overflow ends up here too (core 0: see `stack.rs`; core 1:
+//! embassy-rp's limit). The first thing the handler does is lift the stack limit, so it can
+//! run on the reserve below it (core 1 has none: it runs below its stack, and then resets).
+//! On the RP2040 a stack overflow on core 1 hits embassy-rp's guard (an MPU region at the
+//! bottom of the stack): it is one when the fault's frame is below core 1's stack.
 //! It doesn't format anything (that happens on the next boot) and reads memory only where
 //! it is known to exist, so it can't fault itself.
 
+use core::cell::UnsafeCell;
+use core::fmt::Write;
+use core::mem::MaybeUninit;
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::Ordering;
+
 use crate::__private::{PANICKED, USB_UP};
 use crate::logger::Report;
-use core::fmt::Write;
-use core::ptr::read_volatile;
-use core::sync::atomic::Ordering;
 
 const MAGIC: u32 = 0x554e_4846; // "UNHF"
 
@@ -23,7 +29,6 @@ const RAM: (u32, u32) = (0x2000_0000, 0x2008_2000);
 #[cfg(not(unprobe_v8m))]
 const RAM: (u32, u32) = (0x2000_0000, 0x2004_2000);
 
-const SIO_CPUID: u32 = 0xd000_0000;
 #[cfg(unprobe_v8m)]
 const SCB_CFSR: u32 = 0xe000_ed28;
 #[cfg(unprobe_v8m)]
@@ -58,16 +63,22 @@ impl FaultRecord {
     }
 }
 
-// Not initialized or zeroed by cortex-m-rt; survives a soft reset.
+struct RecordCell(UnsafeCell<MaybeUninit<FaultRecord>>);
+// SAFETY: only the HardFault handler (never returns) and `take_report` at init use it, never
+// at once.
+unsafe impl Sync for RecordCell {}
+/// Not initialized or zeroed by cortex-m-rt: survives a reset. Only accessed through volatile
+/// reads and writes, like the log's saved state.
 #[unsafe(link_section = ".uninit.unprobe.fault")]
-static mut RECORD: core::mem::MaybeUninit<FaultRecord> = core::mem::MaybeUninit::uninit();
+static RECORD: RecordCell = RecordCell(UnsafeCell::new(MaybeUninit::uninit()));
 
-fn record() -> &'static mut FaultRecord {
-    unsafe { &mut *(&raw mut RECORD).cast::<FaultRecord>() }
+fn record() -> *mut FaultRecord {
+    RECORD.0.get().cast::<FaultRecord>()
 }
 
 // The vector table points here (it replaces cortex-m-rt's default `HardFault`).
-// r0 = the stack the frame was pushed to, r1 = EXC_RETURN.
+// r0 = the stack the frame was pushed to, r1 = EXC_RETURN, r2 = MSPLIM at the fault (0 on the
+// RP2040, which has none).
 #[cfg(unprobe_v8m)]
 core::arch::global_asm!(
     ".pushsection .HardFault.unprobe, \"ax\", %progbits",
@@ -75,7 +86,9 @@ core::arch::global_asm!(
     ".type HardFault, %function",
     ".thumb_func",
     "HardFault:",
-    // The stack pointer may sit right at the limit: lift it before anything is pushed.
+    // The stack pointer may sit right at the limit: lift it before anything is pushed. The
+    // handler gets the old limit, to tell whether the frame could be saved.
+    "mrs r2, MSPLIM",
     "movs r0, #0",
     "msr MSPLIM, r0",
     "mov r1, lr",
@@ -105,8 +118,9 @@ core::arch::global_asm!(
     "1:",
     "mrs r0, PSP",
     "2:",
-    "ldr r2, ={handler}",
-    "bx r2",
+    "movs r2, #0",
+    "ldr r3, ={handler}",
+    "bx r3",
     ".ltorg",
     ".size HardFault, . - HardFault",
     ".popsection",
@@ -114,7 +128,7 @@ core::arch::global_asm!(
 );
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn unprobe_hardfault(sp: u32, _exc_return: u32) -> ! {
+unsafe extern "C" fn unprobe_hardfault(sp: u32, exc_return: u32, msplim: u32) -> ! {
     // Same rule as the panic handler: no reset loops. Nothing is recorded then: the report
     // can't be shown, and it would still be in RAM after the next flash (the boot ROM
     // keeps SRAM), halting the new firmware.
@@ -122,25 +136,30 @@ unsafe extern "C" fn unprobe_hardfault(sp: u32, _exc_return: u32) -> ! {
         crate::reboot_to_bootsel();
     }
 
+    // SAFETY: only used for system registers and, once `frame_ok` checked it, the exception
+    // frame in RAM; reading them has no side effects.
     let reg = |addr: u32| unsafe { read_volatile(addr as *const u32) };
-    let rec = record();
-
-    rec.core = reg(SIO_CPUID);
+    let mut rec = FaultRecord {
+        magic: 0,
+        core: crate::core_id(),
+        pc: 0,
+        lr: 0,
+        cfsr: 0,
+        hfsr: 0,
+        mmfar: 0,
+        bfar: 0,
+        checksum: 0,
+    };
 
     // Basic frame: r0 r1 r2 r3 r12 lr pc xpsr.
     // When there was no room to save the frame, the CPU leaves the stack pointer at the
-    // limit and the frame is garbage. Only core 0's stack has a limit.
-    let limit = if rec.core == 0 {
-        crate::stack::limit() as u32
-    } else {
-        0
-    };
+    // limit and the frame is garbage. The limit is ours on core 0 (`stack.rs`), embassy-rp's
+    // on core 1 (`spawn_core1`); it only applies to the main stack (EXC_RETURN bit 2 clear).
+    let limit = if exc_return & 4 == 0 { msplim } else { 0 };
     let frame_ok = sp % 4 == 0 && sp >= RAM.0 && sp <= RAM.1 - 32 && (limit == 0 || sp > limit);
-    (rec.lr, rec.pc) = if frame_ok {
-        (reg(sp + 20), reg(sp + 24))
-    } else {
-        (0, 0)
-    };
+    if frame_ok {
+        (rec.lr, rec.pc) = (reg(sp + 20), reg(sp + 24));
+    }
     #[cfg(unprobe_v8m)]
     {
         rec.cfsr = reg(SCB_CFSR);
@@ -148,45 +167,21 @@ unsafe extern "C" fn unprobe_hardfault(sp: u32, _exc_return: u32) -> ! {
         rec.mmfar = reg(SCB_MMFAR);
         rec.bfar = reg(SCB_BFAR);
     }
-    #[cfg(not(unprobe_v8m))]
-    {
-        rec.cfsr = 0;
-        rec.hfsr = 0;
-        rec.mmfar = 0;
-        rec.bfar = 0;
+    // The Cortex-M0+ has no fault status: a frame below core 1's stack can only be an
+    // overflow, so it is marked as one, as the M33 would.
+    #[cfg(unprobe_v6m)]
+    if rec.core == 1 && frame_ok && (sp as usize) < crate::stack::core1_floor() {
+        rec.cfsr = STKOF;
     }
     rec.checksum = rec.checksum();
-    rec.magic = MAGIC;
-
-    if rec.core == 0 {
-        cortex_m::peripheral::SCB::sys_reset()
-    }
-    // SYSRESETREQ only resets the core that asks for it: core 1 resets the whole chip.
-    reset_chip()
-}
-
-#[cfg(unprobe_v8m)]
-fn reset_chip() -> ! {
-    const REBOOT_TYPE_NORMAL: u32 = 0x0;
-    const NO_RETURN_ON_SUCCESS: u32 = 0x100;
-    embassy_rp::rom_data::reboot(REBOOT_TYPE_NORMAL | NO_RETURN_ON_SUCCESS, 1, 0, 0);
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-// Like embassy-rp's `Watchdog::trigger_reset`: reset everything except the oscillators.
-#[cfg(not(unprobe_v8m))]
-fn reset_chip() -> ! {
-    const PSM_WDSEL: u32 = 0x4001_0008;
-    const WATCHDOG_CTRL: u32 = 0x4005_8000;
+    // SAFETY: plain u32s; nothing else uses the record now (see `RecordCell`). `magic` comes
+    // last: a reset in between leaves no record rather than a broken one.
     unsafe {
-        core::ptr::write_volatile(PSM_WDSEL as *mut u32, 0x0001_ffff & !0b11);
-        core::ptr::write_volatile(WATCHDOG_CTRL as *mut u32, 1 << 31);
+        write_volatile(record(), rec);
+        write_volatile(&raw mut (*record()).magic, MAGIC);
     }
-    loop {
-        core::hint::spin_loop();
-    }
+
+    crate::reset::chip()
 }
 
 /// Where code can be: boot ROM, flash (XIP), SRAM.
@@ -216,24 +211,27 @@ fn cause(rec: &FaultRecord) -> &'static str {
         (1 << 1, "memory access violation"),
         (1 << 0, "instruction access violation"),
     ];
+    let fallback = if rec.hfsr & (1 << 1) != 0 {
+        "vector table read fault"
+    } else {
+        "hard fault"
+    };
     causes
         .iter()
         .find(|(bit, _)| c & bit != 0)
-        .map(|(_, s)| *s)
-        .unwrap_or(if rec.hfsr & (1 << 1) != 0 {
-            "vector table read fault"
-        } else {
-            "hard fault"
-        })
+        .map_or(fallback, |(_, s)| *s)
 }
 
 /// Returns the HardFault report from the previous boot, if there is one, and clears it.
 pub fn take_report() -> Option<Report> {
-    let rec = *record();
+    // SAFETY: plain u32s, any bit pattern is valid (they are checked); the HardFault handler
+    // doesn't run at the same time (see `RecordCell`).
+    let rec = unsafe { read_volatile(record()) };
     if rec.magic != MAGIC {
         return None;
     }
-    record().magic = 0;
+    // SAFETY: as above.
+    unsafe { write_volatile(&raw mut (*record()).magic, 0) };
     if rec.checksum != rec.checksum() {
         return None;
     }
@@ -251,6 +249,9 @@ pub fn take_report() -> Option<Report> {
         if is_code(rec.lr & !1) {
             let _ = write!(r, " LR=0x{:08x}", rec.lr);
         }
+    } else if is_code(rec.lr & !1) {
+        // e.g. a call through a bad function pointer: the caller is still known
+        let _ = write!(r, " (PC=0x{:08x} is not code) LR=0x{:08x}", rec.pc, rec.lr);
     } else if rec.cfsr & STKOF != 0 {
         // The stack was too full to save where it happened.
         let _ = r.push_str(" (location unknown: no room on the stack to save it)");

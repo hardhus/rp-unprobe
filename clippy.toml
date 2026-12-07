@@ -1,0 +1,7 @@
+# Clippy thresholds (which lints are on is in Cargo.toml [workspace.lints]).
+# Also read by examples/rust (clippy looks in the parent directories).
+# The MSRV comes from rust-version in Cargo.toml: no suggestions newer than Rust 1.85.
+
+# Names that are not code, so doc_markdown doesn't want them in backticks.
+# ".." keeps clippy's default list (GitHub, macOS, ...).
+doc-valid-idents = ["HardFault", "TinyUSB", "FreeRTOS", ".."]

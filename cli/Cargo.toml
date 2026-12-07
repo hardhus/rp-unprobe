@@ -1,24 +1,32 @@
 [package]
 name = "unprobe-cli"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Host tool for rp-unprobe: flash RP2040/RP2350 over BOOTSEL without a button and stream the USB log"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/hardhus/rp-unprobe"
 readme = "../README.md"
-keywords = ["rp2350", "rp2040", "pico", "uf2", "cargo-runner"]
-categories = ["embedded", "command-line-utilities"]
+repository = "https://github.com/hardhus/rp-unprobe"
+license = "MIT OR Apache-2.0"
+keywords = ["cargo-runner", "pico", "rp2040", "rp2350", "uf2"]
+categories = ["command-line-utilities", "embedded"]
 
 [[bin]]
 name = "unprobe"
 path = "src/main.rs"
 
 [dependencies]
-addr2line = { version = "0.25", default-features = false, features = ["loader", "rustc-demangle"] }
+addr2line = { version = "0.25", default-features = false, features = ["cpp_demangle", "loader", "rustc-demangle"] }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 ctrlc = "3"
-object = { version = "0.36", default-features = false, features = ["read_core", "elf", "std"] }
+object = { version = "0.37", default-features = false, features = ["elf", "read_core", "std"] }
 serialport = { version = "4.7", default-features = false, features = ["usbportinfo-interface"] }
+
+# termios: keeps output processing on while the terminal is in raw mode (see keys.rs).
+[target."cfg(unix)".dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

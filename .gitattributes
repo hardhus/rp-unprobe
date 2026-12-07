@@ -1,0 +1,4 @@
+# LF line endings in the repository and in the working copy, on every OS (rustfmt and
+# clang-format write LF). A tool that writes CRLF gets it normalized when the file is added.
+# Binary files are detected and left alone.
+* text=auto eol=lf

@@ -1,0 +1,109 @@
+name: CI
+
+# The checks are the justfile's recipes (`just check` runs them all locally); this file only
+# sets up the machines.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  fmt:
+    name: Formatting
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # rustfmt.toml uses nightly options; stable rustfmt would skip them.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just fmt-check
+      # The same clang-format as on the development machine: versions format differently.
+      - run: pipx install clang-format==23.1.2
+      - name: C/C++ formatting
+        run: git ls-files -co --exclude-standard -- '*.c' '*.h' '*.cpp' '*.hpp' | xargs clang-format --dry-run --Werror
+
+  lib:
+    name: Library
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv8m.main-none-eabihf, thumbv6m-none-eabi
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just check-lib
+
+  cli:
+    name: CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just check-cli
+
+  fw:
+    name: Rust firmware (example, hardware tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv8m.main-none-eabihf, thumbv6m-none-eabi
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just check-fw
+
+  cpp-host:
+    name: C++ formatter tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just test-cpp
+
+  c:
+    name: C/C++ examples (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [pico2_w, pico_w, pico2, pico, pico2_w-release, pico_w-release]
+    env:
+      PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the Arm toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib cmake ninja-build
+      - name: Pico SDK
+        run: |
+          git clone --depth 1 -b 2.3.1 https://github.com/raspberrypi/pico-sdk.git pico-sdk
+          git -C pico-sdk submodule update --init --depth 1 lib/tinyusb lib/cyw43-driver
+      # Only built here, so the CLI is never downloaded.
+      - name: Build the C/C++ examples
+        run: |
+          for name in c cpp c-attach freertos; do
+            (cd examples/$name && cmake --preset ${{ matrix.preset }} -DUNPROBE_CLI_DOWNLOAD=OFF && cmake --build --preset ${{ matrix.preset }})
+          done
+      - name: Build the hardware test firmware
+        run: cd hwtest/c && cmake --preset ${{ matrix.preset }} -DUNPROBE_CLI_DOWNLOAD=OFF && cmake --build --preset ${{ matrix.preset }}

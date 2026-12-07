@@ -1,0 +1,10 @@
+# The same targets and linker settings as examples/rust. The target is always given by
+# `cargo xtask hw-test` (--target), so there is no default here and no runner: the xtask
+# flashes with the workspace's own unprobe CLI.
+
+[target.thumbv8m.main-none-eabihf]
+rustflags = "-C link-arg=--nmagic -C link-arg=-Tlink.x -C target-cpu=cortex-m33"
+
+# Pico W (RP2040). `link-rp.x` (from embassy-rp) places the second-stage bootloader (boot2).
+[target.thumbv6m-none-eabi]
+rustflags = "-C link-arg=--nmagic -C link-arg=-Tlink.x -C link-arg=-Tlink-rp.x"

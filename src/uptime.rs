@@ -28,10 +28,14 @@ const TIMERAWL: usize = 0x28;
 pub struct Uptime(u64);
 
 impl Uptime {
+    /// Microseconds since boot.
+    #[must_use]
     pub const fn as_micros(self) -> u64 {
         self.0
     }
 
+    /// Milliseconds since boot.
+    #[must_use]
     pub const fn as_millis(self) -> u64 {
         self.0 / 1000
     }
@@ -47,7 +51,10 @@ impl fmt::Display for Uptime {
 /// still held in reset then).
 ///
 /// Available in release builds too; it only takes up space if you call it.
+#[must_use]
 pub fn uptime() -> Uptime {
+    // SAFETY: only called with RESETS/TIMER register addresses of the chip this is built for;
+    // reading them has no side effects.
     let reg = |addr: usize| unsafe { read_volatile(addr as *const u32) };
     if reg(RESETS + RESET_DONE) & (1 << TIMER_RESET_BIT) == 0 {
         return Uptime(0);
@@ -57,7 +64,7 @@ pub fn uptime() -> Uptime {
         let hi = reg(TIMER + TIMERAWH);
         let lo = reg(TIMER + TIMERAWL);
         if reg(TIMER + TIMERAWH) == hi {
-            return Uptime(((hi as u64) << 32) | lo as u64);
+            return Uptime((u64::from(hi) << 32) | u64::from(lo));
         }
     }
 }

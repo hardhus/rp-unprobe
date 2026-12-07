@@ -1,0 +1,87 @@
+# clang-tidy for the C library, the C++ header and the examples. It replaces D:\.clang-tidy
+# (the personal default) entirely, so the whole list is here.
+#
+# Which language standard the checks assume comes from the compile command, not from
+# here: the examples are built with the Pico SDK's standard, gnu11 for C (gnu++17 for the
+# C++ example: unprobe.hpp needs it), so modernize-* never suggests something a user's
+# compiler can't take.
+#
+# Turned off, and why:
+#   bugprone-easily-swappable-parameters        many (ptr, len) and (addr, size) APIs
+#   cppcoreguidelines-avoid-magic-numbers       register addresses, USB descriptors and
+#   readability-magic-numbers                   bit masks are numbers from the datasheet
+#   cppcoreguidelines-avoid-non-const-global-variables
+#                                               firmware state (ring buffer, flags) is global
+#   cppcoreguidelines-macro-usage               unprobe.h is a C header: the API is macros
+#   modernize-macro-to-enum                     #ifndef X / #define X are config defaults
+#   cppcoreguidelines-pro-bounds-pointer-arithmetic
+#                                               ring buffer and formatting code
+#   cppcoreguidelines-pro-type-vararg           printf-style logging is the API
+#   performance-no-int-to-ptr                   MMIO: *(volatile uint32_t *)addr
+#   misc-include-cleaner                        clangd's own MissingIncludes/UnusedIncludes
+#   modernize-use-trailing-return-type          style only
+#   cppcoreguidelines-macro-to-enum             the same check as modernize-macro-to-enum
+#   portability-no-assembler                    firmware: registers like MSPLIM need asm
+#   readability-uppercase-literal-suffix        1u vs 1U is style; the Pico SDK uses 1u
+#   readability-trailing-comma                  style only (clang-format lays out lists)
+#   cppcoreguidelines-avoid-do-while            a do-while is the natural digit loop
+#   cppcoreguidelines-avoid-c-arrays            fixed buffers in the formatting code, shared
+#   modernize-avoid-c-arrays                    with the C API (no std::array there)
+#   cppcoreguidelines-pro-bounds-constant-array-index
+#   cppcoreguidelines-pro-bounds-array-to-pointer-decay
+#                                               the same low-level buffer code as
+#                                               pro-bounds-pointer-arithmetic
+#   readability-implicit-bool-conversion        in C a comparison is an int, so every
+#                                               `bool ok = a == b;` would be flagged
+Checks: >
+  bugprone-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-macro-usage,
+  -modernize-macro-to-enum,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-type-vararg,
+  -performance-no-int-to-ptr,
+  -misc-include-cleaner,
+  -modernize-use-trailing-return-type,
+  -cppcoreguidelines-macro-to-enum,
+  -portability-no-assembler,
+  -readability-uppercase-literal-suffix,
+  -readability-trailing-comma,
+  -cppcoreguidelines-avoid-do-while,
+  -cppcoreguidelines-avoid-c-arrays,
+  -modernize-avoid-c-arrays,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -readability-implicit-bool-conversion
+
+CheckOptions:
+  # Names shorter than 3 characters are flagged, except the usual short ones.
+  # sp, pc, lr: the CPU registers; on: a LED state.
+  readability-identifier-length.IgnoredVariableNames: '^([ijknpcrsw]|ok|id|fd|it|sp|pc|lr|on)$'
+  readability-identifier-length.IgnoredParameterNames: '^([ijknpcrsw]|ok|id|fd|it|sp|pc|lr|on)$'
+  readability-identifier-length.IgnoredLoopCounterNames: '^[ijkpc_]$'
+  # `1u << 16` is fine: only signed variables and negative literals are flagged.
+  bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true
+  # Required names: the linker's --wrap symbols and the SDK's linker script symbols.
+  bugprone-reserved-identifier.AllowedIdentifiers: '^(__wrap_|__real_|__Stack|__scratch_).*'
+  # Plain structs with only public fields (records) are fine.
+  misc-non-private-member-variables-in-classes.IgnoreClassesWithAllMemberVariablesBeingPublic: true
+  # unprobe::Out is an output handle, taken as `Out &` (also in your unprobe_format); and
+  # the pointer analysis suggests const for pointers that are written through (`*--p = c`).
+  # Plain values are still checked.
+  misc-const-correctness.AnalyzeReferences: false
+  misc-const-correctness.AnalyzePointers: false
+  readability-function-cognitive-complexity.IgnoreMacros: true
+
+# Report problems in our own headers, not in the Pico SDK, TinyUSB or build output.
+HeaderFilterRegex: '.*[/\\](c-port|examples)[/\\].*'
+ExcludeHeaderFilterRegex: '.*[/\\](pico-sdk|_deps|build)[/\\].*'

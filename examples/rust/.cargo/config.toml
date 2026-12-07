@@ -1,0 +1,17 @@
+[build]
+# Default board: Pico 2 W (RP2350). For the Pico W (RP2040): `cargo run-w`, `cargo build-w`.
+target = "thumbv8m.main-none-eabihf"
+
+[alias]
+run-w = "run --target thumbv6m-none-eabi"
+build-w = "build --target thumbv6m-none-eabi"
+
+# `unprobe run`: flash over BOOTSEL (no button needed after the first time) and show the log.
+[target.thumbv8m.main-none-eabihf]
+runner = "unprobe run"
+rustflags = "-C link-arg=--nmagic -C link-arg=-Tlink.x -C target-cpu=cortex-m33"
+
+# Pico W (RP2040). `link-rp.x` (from embassy-rp) places the second-stage bootloader (boot2).
+[target.thumbv6m-none-eabi]
+runner = "unprobe run"
+rustflags = "-C link-arg=--nmagic -C link-arg=-Tlink.x -C link-arg=-Tlink-rp.x"
